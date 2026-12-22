@@ -1,0 +1,57 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+build/
+coverage/
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+logs/
+
+# Runtime files
+*.pid
+*.seed
+*.pid.lock
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE files
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+.idea/
+
+# Temporary files
+tmp/
+temp/
+.cache/
+
+#AI
+.agents
+.claude
+.windsurf
+# Instructions for AI coding tools; the screen rules in it are in docs/System_Technical_Overview.md (section 3)
+AGENTS.md
+skills-lock.json
+
+backend/firebase-service-account.json
+
+# Graphify maps and Obsidian vault outputs
+graphify-out/
+.vercel
+.env*
+# Placeholder settings for the Docker demo; never a filled-in copy.
+!/.env.example
+
+# Personal AI-tool configs (may hold local passwords and paths)
+opencode.json

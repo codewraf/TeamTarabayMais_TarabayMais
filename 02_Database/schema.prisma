@@ -1,0 +1,459 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["driverAdapters"]
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ─── Enums ────────────────────────────────────────────────────────────────────
+
+enum Role {
+  FARMER     @map("farmer")
+  TECHNICIAN @map("technician")
+  OFFICER    @map("officer")
+
+  @@map("user_role")
+}
+
+enum CropStatus {
+  ACTIVE    @map("active")
+  HARVESTED @map("harvested")
+  FAILED    @map("failed")
+  CANCELLED @map("cancelled")
+
+  @@map("crop_status")
+}
+
+enum ActivityType {
+  PREPARATION  @map("preparation")
+  PLANTING     @map("planting")
+  FERTILIZER   @map("fertilizer")
+  PEST_CONTROL @map("pest_control")
+  IRRIGATION   @map("irrigation")
+  HARVEST      @map("harvest")
+  OTHER        @map("other")
+
+  @@map("activity_type")
+}
+
+enum SeverityLevel {
+  LOW      @map("low")
+  MEDIUM   @map("medium")
+  HIGH     @map("high")
+  CRITICAL @map("critical")
+
+  @@map("severity_level")
+}
+
+enum CaseStatus {
+  SUBMITTED    @map("submitted")
+  UNDER_REVIEW @map("under_review")
+  INSPECTED    @map("inspected")
+  ACTION       @map("action")
+  RESOLVED     @map("resolved")
+  REJECTED     @map("rejected")
+
+  @@map("case_status")
+}
+
+enum ScanVerdict {
+  HEALTHY  @map("healthy")
+  FLAGGED  @map("flagged")
+
+  @@map("scan_verdict")
+}
+
+enum CaseType {
+  EXPERT_REQUEST  @map("expert_request")
+  DISASTER_REPORT @map("disaster_report")
+
+  @@map("case_type")
+}
+
+enum ScanReviewStatus {
+  CONFIRMED @map("confirmed")
+  CORRECTED @map("corrected")
+
+  @@map("scan_review_status")
+}
+
+enum KnowledgeDocStatus {
+  PENDING    @map("pending")
+  PROCESSING @map("processing")
+  REVIEW     @map("review")
+  ACTIVE     @map("active")
+  FAILED     @map("failed")
+
+  @@map("knowledge_doc_status")
+}
+
+// ─── Models ───────────────────────────────────────────────────────────────────
+
+model User {
+  id           String   @id @db.VarChar(128)
+  firstName    String   @map("first_name") @db.VarChar(100)
+  lastName     String   @map("last_name") @db.VarChar(100)
+  phone        String   @unique @db.VarChar(30)
+  role         Role     @default(FARMER)
+  fcmToken     String?  @map("fcm_token") @db.VarChar(255)
+  passwordHash String?  @map("password_hash") @db.VarChar(255)
+  /// false once the account has had no activity for 6 months (see lib/inactivity.ts)
+  isActive     Boolean  @default(true) @map("is_active")
+  /// last authenticated request; refreshed at most once per hour
+  lastActiveAt DateTime @default(now()) @map("last_active_at") @db.Timestamptz
+  /// Staff jurisdiction. null = province-wide; set = only farms in this municipality.
+  municipality    String?  @db.VarChar(100)
+  /// Blocked by an officer (e.g. staff who left). Unlike isActive, signing in does not clear it.
+  isSuspended     Boolean  @default(false) @map("is_suspended")
+  suspendedReason String?  @map("suspended_reason") @db.VarChar(255)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  caseEvents        CaseEvent[]
+  caseMessages      CaseMessage[]
+  chatMessages      ChatMessage[]    @relation("ChatAuthor")
+  reviewedChats     ChatMessage[]    @relation("ReviewedChats")
+  notifications     Notification[]
+  announcements     Announcement[]
+  reviewedScans     PlantScan[]      @relation("ReviewedScans")
+  farmerProfile     FarmerProfile?
+  farms             Farm[]
+  observations      Observation[]
+  assignedCases     ExpertRequest[]  @relation("TechnicianCases")
+  verifiedDisasters DisasterReport[] @relation("VerifiedDisasters")
+  plantScans        PlantScan[]
+  knowledgeDocuments KnowledgeDocument[]
+
+  @@index([isActive, lastActiveAt], map: "idx_users_is_active_last_active_at")
+  @@map("users")
+}
+
+model FarmerProfile {
+  id                String   @id @default(uuid()) @db.VarChar(64)
+  userId            String   @unique @map("user_id") @db.VarChar(128)
+  rsbsaNumber       String?  @map("rsbsa_number") @db.VarChar(50)
+  preferredLanguage String   @default("filipino") @map("preferred_language") @db.VarChar(20)
+  rsbsaVerified     Boolean   @default(false) @map("rsbsa_verified")
+  rsbsaVerifiedAt   DateTime? @map("rsbsa_verified_at") @db.Timestamptz
+  rsbsaVerifiedById String?   @map("rsbsa_verified_by_id") @db.VarChar(128)
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("farmer_profiles")
+}
+
+model Farm {
+  id           String   @id @default(uuid()) @db.VarChar(64)
+  farmerId     String   @map("farmer_id") @db.VarChar(128)
+  name         String   @db.VarChar(150)
+  municipality String   @db.VarChar(100)
+  barangay     String   @db.VarChar(100)
+  areaHectares Decimal  @map("area_hectares") @db.Decimal(10, 2)
+  latitude     Decimal? @db.Decimal(9, 6)
+  longitude    Decimal? @db.Decimal(9, 6)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  farmer          User             @relation(fields: [farmerId], references: [id], onDelete: Cascade)
+  cropCycles      CropCycle[]
+  disasterReports DisasterReport[]
+
+  @@index([farmerId, createdAt(sort: Desc)], map: "idx_farms_farmer_id_created_at_desc")
+  @@map("farms")
+}
+
+model CropCycle {
+  id                  String     @id @default(uuid()) @db.VarChar(64)
+  farmId              String     @map("farm_id") @db.VarChar(64)
+  cropType            String     @default("corn") @map("crop_type") @db.VarChar(50)
+  variety             String?    @db.VarChar(100)
+  plantingDate        DateTime   @map("planting_date") @db.Date
+  expectedHarvestDate DateTime?  @map("expected_harvest_date") @db.Date
+  areaHectares        Decimal    @map("area_hectares") @db.Decimal(10, 2)
+  status              CropStatus @default(ACTIVE)
+  harvestedAt         DateTime?  @map("harvested_at") @db.Date
+  yieldKg             Decimal?   @map("yield_kg") @db.Decimal(12, 2)
+  pricePerKg          Decimal?   @map("price_per_kg") @db.Decimal(10, 2)
+  createdAt           DateTime   @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt           DateTime   @updatedAt @map("updated_at") @db.Timestamptz
+
+  farm         Farm           @relation(fields: [farmId], references: [id], onDelete: Cascade)
+  activities   CropActivity[]
+  observations Observation[]
+  plantScans   PlantScan[]
+
+  @@index([farmId, plantingDate(sort: Desc)], map: "idx_crop_cycles_farm_id_planting_date_desc")
+  @@index([farmId, status], map: "idx_crop_cycles_farm_id_status")
+  @@map("crop_cycles")
+}
+
+model CropActivity {
+  id           String       @id @default(uuid()) @db.VarChar(64)
+  cropCycleId  String       @map("crop_cycle_id") @db.VarChar(64)
+  activityType ActivityType @map("activity_type")
+  description  String       @db.Text
+  costAmount   Decimal?     @map("cost_amount") @db.Decimal(10, 2)
+  performedAt  DateTime     @map("performed_at") @db.Date
+  createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz
+  /** The app's retry key, so a resent offline sync isn't saved twice. */
+  idempotencyKey String?    @unique @map("idempotency_key") @db.VarChar(128)
+
+  cropCycle CropCycle @relation(fields: [cropCycleId], references: [id], onDelete: Cascade)
+
+  @@index([cropCycleId, performedAt(sort: Desc)], map: "idx_crop_activities_crop_cycle_id_performed_at_desc")
+  @@map("crop_activities")
+}
+
+model Observation {
+  id             String        @id @default(uuid()) @db.VarChar(64)
+  cropCycleId    String        @map("crop_cycle_id") @db.VarChar(64)
+  farmerId       String        @map("farmer_id") @db.VarChar(128)
+  title          String        @db.VarChar(150)
+  description    String        @db.Text
+  imageUrl       String?       @map("image_url") @db.VarChar(500)
+  aiDiagnosis    Json?         @map("ai_diagnosis")
+  severity       SeverityLevel @default(LOW)
+  scanId         String?       @map("scan_id") @db.VarChar(64) @unique
+  idempotencyKey String?       @map("idempotency_key") @db.VarChar(128) @unique
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz
+
+  cropCycle     CropCycle      @relation(fields: [cropCycleId], references: [id], onDelete: Cascade)
+  farmer        User           @relation(fields: [farmerId], references: [id], onDelete: Cascade)
+  expertRequest ExpertRequest?
+  plantScan     PlantScan?     @relation(fields: [scanId], references: [id], onDelete: SetNull)
+
+  @@index([cropCycleId, createdAt(sort: Desc)], map: "idx_observations_crop_cycle_id_created_at_desc")
+  @@index([farmerId], map: "idx_observations_farmer_id")
+  @@index([scanId], map: "idx_observations_scan_id")
+  @@index([severity, createdAt(sort: Desc)], map: "idx_observations_severity_created_at_desc")
+  @@map("observations")
+}
+
+model ExpertRequest {
+  id                   String     @id @default(uuid()) @db.VarChar(64)
+  observationId        String     @unique @map("observation_id") @db.VarChar(64)
+  assignedTechnicianId String?    @map("assigned_technician_id") @db.VarChar(128)
+  status               CaseStatus @default(SUBMITTED)
+  firstResponseAt      DateTime?  @map("first_response_at") @db.Timestamptz
+  resolvedAt           DateTime?  @map("resolved_at") @db.Timestamptz
+  recommendation       String?    @db.Text
+  rejectionReason      String?    @map("rejection_reason") @db.Text
+  createdAt            DateTime   @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt            DateTime   @updatedAt @map("updated_at") @db.Timestamptz
+
+  observation        Observation @relation(fields: [observationId], references: [id], onDelete: Cascade)
+  assignedTechnician User?       @relation("TechnicianCases", fields: [assignedTechnicianId], references: [id])
+
+  @@index([createdAt(sort: Desc)], map: "idx_expert_requests_created_at_desc")
+  @@index([status, createdAt(sort: Desc)], map: "idx_expert_requests_status_created_at_desc")
+  @@index([firstResponseAt], map: "idx_expert_requests_first_response_at")
+  @@map("expert_requests")
+}
+
+model DisasterReport {
+  id               String     @id @default(uuid()) @db.VarChar(64)
+  farmId           String     @map("farm_id") @db.VarChar(64)
+  disasterType     String     @map("disaster_type") @db.VarChar(50)
+  damagePercentage Decimal    @map("damage_percentage") @db.Decimal(5, 2)
+  estimatedLoss    Decimal?   @map("estimated_loss") @db.Decimal(12, 2)
+  status           CaseStatus @default(SUBMITTED)
+  verifiedById     String?    @map("verified_by_id") @db.VarChar(128)
+  notes            String?    @db.Text
+  rejectionReason  String?    @map("rejection_reason") @db.Text
+  photoUrls        String[]   @default([]) @map("photo_urls")
+  /** The app's retry key, so a resent offline sync isn't saved twice. */
+  idempotencyKey   String?    @unique @map("idempotency_key") @db.VarChar(128)
+  createdAt        DateTime   @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt        DateTime   @updatedAt @map("updated_at") @db.Timestamptz
+
+  farm       Farm  @relation(fields: [farmId], references: [id], onDelete: Cascade)
+  verifiedBy User? @relation("VerifiedDisasters", fields: [verifiedById], references: [id])
+
+  @@index([createdAt(sort: Desc)], map: "idx_disaster_reports_created_at_desc")
+  @@index([farmId], map: "idx_disaster_reports_farm_id")
+  @@map("disaster_reports")
+}
+
+model PlantScan {
+  id            String        @id @default(uuid()) @db.VarChar(64)
+  cropCycleId   String?       @map("crop_cycle_id") @db.VarChar(64)
+  farmerId      String        @map("farmer_id") @db.VarChar(128)
+  rawResult     Json          @map("raw_result") @db.Json // json, not jsonb: as in production and the migrations
+  diagnosis     String?       @map("diagnosis") @db.VarChar(255)
+  confidence    Decimal?      @map("confidence") @db.Decimal(5, 4)
+  severity      SeverityLevel? @map("severity")
+  verdict       ScanVerdict   @default(FLAGGED) @map("verdict")
+  scanId        String?       @unique @map("scan_id") @db.VarChar(64)
+  /// Technician check of the AI result, used to measure AI accuracy.
+  reviewStatus       ScanReviewStatus? @map("review_status")
+  correctedDiagnosis String?           @map("corrected_diagnosis") @db.VarChar(255)
+  reviewNote         String?           @map("review_note") @db.Text
+  reviewedById       String?           @map("reviewed_by_id") @db.VarChar(128)
+  reviewedAt         DateTime?         @map("reviewed_at") @db.Timestamptz
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz
+
+  cropCycle   CropCycle? @relation(fields: [cropCycleId], references: [id], onDelete: Cascade)
+  farmer      User       @relation(fields: [farmerId], references: [id], onDelete: Cascade)
+  reviewedBy  User?      @relation("ReviewedScans", fields: [reviewedById], references: [id], onDelete: SetNull)
+  observation Observation?
+
+  @@index([createdAt(sort: Desc)], map: "idx_plant_scans_created_at_desc")
+  @@index([farmerId], map: "idx_plant_scans_farmer_id")
+  @@index([cropCycleId], map: "idx_plant_scans_crop_cycle_id")
+  @@index([verdict, createdAt(sort: Desc)], map: "idx_plant_scans_verdict_created_at_desc")
+  @@map("plant_scans")
+}
+
+model KnowledgeChunk {
+  id        String   @id @default(uuid()) @db.VarChar(64)
+  title     String   @db.VarChar(255)
+  source    String   @db.VarChar(255)
+  category  String   @db.VarChar(100)
+  content   String   @db.Text
+  embedding Unsupported("vector(768)")?
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  /// Set for chunks made from an uploaded document; null for older script rows.
+  documentId String? @map("document_id") @db.VarChar(64)
+  chunkIndex Int?    @map("chunk_index")
+  section    String? @db.Text
+  metadata   Json?
+
+  document KnowledgeDocument? @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@unique([documentId, chunkIndex], map: "knowledge_chunks_document_id_chunk_index_key")
+  @@index([embedding], map: "idx_knowledge_chunks_embedding_hnsw")
+  @@map("knowledge_chunks")
+}
+
+/// File uploaded by an officer for the RAG knowledge base. The row is also the
+/// processing job: PENDING means waiting in the queue (see lib/knowledge/queue.ts).
+model KnowledgeDocument {
+  id           String             @id @default(uuid()) @db.VarChar(64)
+  title        String             @db.VarChar(255)
+  sourceAgency String             @map("source_agency") @db.VarChar(255)
+  /// GUIDE, ADVISORY, RESEARCH, POLICY or OTHER (see lib/knowledge/documentInput.ts)
+  docType      String             @map("doc_type") @db.VarChar(50)
+  sourceUrl    String?            @map("source_url") @db.VarChar(500)
+  publishedAt  DateTime?          @map("published_at") @db.Date
+  /// Path inside the private storage bucket, not a public link.
+  fileUrl      String             @map("file_url") @db.VarChar(500)
+  fileName     String             @map("file_name") @db.VarChar(255)
+  mimeType     String             @map("mime_type") @db.VarChar(100)
+  fileSize     Int                @map("file_size")
+  /// SHA-256 of the file, so the same file cannot be uploaded twice.
+  contentHash  String             @unique @map("content_hash") @db.VarChar(64)
+  status       KnowledgeDocStatus @default(PENDING)
+  /// Current step while PROCESSING: EXTRACTING, CLEANING, ENRICHING or EMBEDDING.
+  stage        String?            @db.VarChar(20)
+  /// Times processing has started; also identifies which run owns the document.
+  attempts     Int                @default(0)
+  error        String?            @db.Text
+  uploadedBy   String             @map("uploaded_by") @db.VarChar(128)
+  createdAt    DateTime           @default(now()) @map("created_at") @db.Timestamptz
+  /// Refreshed while processing; an old value means the run died.
+  updatedAt    DateTime           @updatedAt @map("updated_at") @db.Timestamptz
+
+  uploader User             @relation(fields: [uploadedBy], references: [id], onDelete: Restrict)
+  chunks   KnowledgeChunk[]
+
+  @@index([status, createdAt], map: "idx_knowledge_documents_status_created_at")
+  @@map("knowledge_documents")
+}
+
+/// Audit trail: every status change, assignment, and rejection on a case.
+model CaseEvent {
+  id         String      @id @default(uuid()) @db.VarChar(64)
+  caseType   CaseType    @map("case_type")
+  caseId     String      @map("case_id") @db.VarChar(64)
+  actorId    String?     @map("actor_id") @db.VarChar(128)
+  action     String      @db.VarChar(50)
+  fromStatus CaseStatus? @map("from_status")
+  toStatus   CaseStatus? @map("to_status")
+  note       String?     @db.Text
+  createdAt  DateTime    @default(now()) @map("created_at") @db.Timestamptz
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([caseType, caseId, createdAt], map: "idx_case_events_case")
+  @@map("case_events")
+}
+
+/// Two-way conversation between farmer and staff on a case.
+model CaseMessage {
+  id        String   @id @default(uuid()) @db.VarChar(64)
+  caseType  CaseType @map("case_type")
+  caseId    String   @map("case_id") @db.VarChar(64)
+  senderId  String   @map("sender_id") @db.VarChar(128)
+  body      String   @db.Text
+  photoUrls String[] @default([]) @map("photo_urls")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  sender User @relation(fields: [senderId], references: [id], onDelete: Cascade)
+
+  @@index([caseType, caseId, createdAt], map: "idx_case_messages_case")
+  @@map("case_messages")
+}
+
+/// AI chat history, kept on the server so it survives phone changes.
+model ChatMessage {
+  id          String   @id @default(uuid()) @db.VarChar(64)
+  userId      String   @map("user_id") @db.VarChar(128)
+  cropCycleId String?  @map("crop_cycle_id") @db.VarChar(64)
+  role        String   @db.VarChar(16)
+  content     String   @db.Text
+  sources     Json?
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+  /// Technician check of one of Maisy's answers: CONFIRMED = tama, CORRECTED = may mali.
+  reviewStatus ScanReviewStatus? @map("review_status")
+  /// Shown to the farmer under the answer; required when CORRECTED.
+  reviewNote   String?           @map("review_note") @db.Text
+  reviewedById String?           @map("reviewed_by_id") @db.VarChar(128)
+  reviewedAt   DateTime?         @map("reviewed_at") @db.Timestamptz
+
+  user       User  @relation("ChatAuthor", fields: [userId], references: [id], onDelete: Cascade)
+  reviewedBy User? @relation("ReviewedChats", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([role, reviewStatus, createdAt], map: "idx_chat_messages_role_review_created")
+  @@index([userId, cropCycleId, createdAt], map: "idx_chat_messages_user_cycle")
+  @@index([userId, role, createdAt], map: "idx_chat_messages_user_role_created")
+  @@map("chat_messages")
+}
+
+/// In-app notification inbox (also sent by push, and by SMS when configured).
+model Notification {
+  id        String    @id @default(uuid()) @db.VarChar(64)
+  userId    String    @map("user_id") @db.VarChar(128)
+  type      String    @db.VarChar(50)
+  title     String    @db.VarChar(200)
+  body      String    @db.Text
+  data      Json?
+  readAt    DateTime? @map("read_at") @db.Timestamptz
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt(sort: Desc)], map: "idx_notifications_user_created")
+  @@map("notifications")
+}
+
+/// Advisory from DA/LGU staff to farmers in a municipality or barangay.
+model Announcement {
+  id           String   @id @default(uuid()) @db.VarChar(64)
+  authorId     String   @map("author_id") @db.VarChar(128)
+  title        String   @db.VarChar(200)
+  body         String   @db.Text
+  municipality String?  @db.VarChar(100)
+  barangay     String?  @db.VarChar(100)
+  sendSms      Boolean  @default(false) @map("send_sms")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  author User @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([createdAt(sort: Desc)], map: "idx_announcements_created")
+  @@map("announcements")
+}
